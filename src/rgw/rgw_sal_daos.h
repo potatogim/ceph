@@ -205,6 +205,13 @@ class DaosUser : public StoreUser {
   virtual int remove_user(const DoutPrefixProvider* dpp,
                           optional_yield y) override;
 
+
+  virtual int verify_mfa(const std::string& mfa_str, bool* verified,
+                        const DoutPrefixProvider* dpp, optional_yield y) override {
+    if (verified) *verified = false;
+    return -ENOTSUP;
+  }
+
   /** Read user info without loading it */
   int read_user(const DoutPrefixProvider* dpp, std::string name,
                 DaosUserInfo* duinfo);
@@ -438,6 +445,18 @@ class DaosZoneGroup : public StoreZoneGroup {
     return std::make_unique<DaosZoneGroup>(store, group);
   }
   const RGWZoneGroup& get_group() { return group; }
+
+  virtual int get_zone_by_id(
+    const std::string& id,
+    std::unique_ptr<Zone>* zone
+  ) override;
+
+  virtual int get_zone_by_name(
+    const std::string& name,
+    std::unique_ptr<Zone>* zone
+  ) override;
+
+  virtual int list_zones(std::list<std::string>& zone_ids) override;
 };
 
 class DaosZone : public StoreZone {
@@ -489,8 +508,8 @@ class DaosZone : public StoreZone {
   }
   virtual ZoneGroup& get_zonegroup() override;
   virtual int get_zonegroup(const std::string& id,
-                            std::unique_ptr<ZoneGroup>* zonegroup) override;
-  virtual const rgw_zone_id& get_id() override;
+                            std::unique_ptr<ZoneGroup>* zonegroup);
+  virtual const std::string& get_id() override;
   virtual const std::string& get_name() const override;
   virtual bool is_writeable() override;
   virtual bool get_redirect_endpoint(std::string* endpoint) override;
@@ -502,6 +521,10 @@ class DaosZone : public StoreZone {
   virtual const std::string& get_realm_name() { return realm->get_name(); }
   virtual const std::string& get_realm_id() { return realm->get_id(); }
   virtual const std::string_view get_tier_type() { return "rgw"; }
+
+  virtual RGWBucketSyncPolicyHandlerRef get_sync_policy_handler() override {
+    return nullptr;
+  }
 
   friend class DaosStore;
 };
@@ -557,7 +580,7 @@ class DaosObject : public StoreObject {
   RGWAccessControlPolicy acls;
 
  public:
-  struct DaosReadOp : public StoreReadOp {
+  struct DaosReadOp : public ReadOp {
    private:
     DaosObject* source;
 
@@ -581,7 +604,7 @@ class DaosObject : public StoreObject {
                          bufferlist& dest, optional_yield y) override;
   };
 
-  struct DaosDeleteOp : public StoreDeleteOp {
+  struct DaosDeleteOp : public DeleteOp {
    private:
     DaosObject* source;
 
@@ -603,7 +626,7 @@ class DaosObject : public StoreObject {
 
   DaosObject(DaosObject& _o) = default;
 
-  virtual ~DaosObject();
+  virtual ~DaosObject() = default;
 
   virtual int delete_object(const DoutPrefixProvider* dpp, optional_yield y,
                             uint32_t flags) override;
@@ -623,7 +646,11 @@ class DaosObject : public StoreObject {
       std::string* tag, std::string* etag, void (*progress_cb)(off_t, void*),
       void* progress_data, const DoutPrefixProvider* dpp,
       optional_yield y) override;
-  virtual RGWAccessControlPolicy& get_acl(void) override { return acls; }
+
+  virtual RGWAccessControlPolicy& get_acl(void) override {
+    return acls;
+  }
+
   virtual int set_acl(const RGWAccessControlPolicy& acl) override {
     acls = acl;
     return 0;
@@ -643,9 +670,15 @@ class DaosObject : public StoreObject {
                                optional_yield y) override;
   virtual bool is_expired() override;
   virtual void gen_rand_obj_instance_name() override;
+
+  // virtual std::unique_ptr<Object> clone() override {
+  //   return std::make_unique<DaosObject>(*this);
+  // }
+  // New clone()
   virtual std::unique_ptr<Object> clone() override {
-    return std::make_unique<DaosObject>(*this);
+    return std::unique_ptr<Object>(new DaosObject(*this));
   }
+
   virtual std::unique_ptr<MPSerializer> get_serializer(
       const DoutPrefixProvider* dpp, const std::string& lock_name) override;
   virtual int transition(Bucket* bucket,
@@ -698,6 +731,23 @@ class DaosObject : public StoreObject {
   int lookup(const DoutPrefixProvider* dpp);
   // Create the object, truncate if exists
   int create(const DoutPrefixProvider* dpp);
+
+  // Static factory methods
+  static std::unique_ptr<DaosObject> create(
+    DaosStore* store,
+    const rgw_obj_key& key)
+  {
+    return std::unique_ptr<DaosObject>(new DaosObject(store, key));
+  }
+
+  static std::unique_ptr<DaosObject> create(
+    DaosStore* store,
+    const rgw_obj_key& key,
+    Bucket* bucket)
+  {
+    return std::unique_ptr<DaosObject>(new DaosObject(store, key, bucket));
+  }
+
   // Release the daos resources
   int close(const DoutPrefixProvider* dpp);
   // Write to object starting from offset
